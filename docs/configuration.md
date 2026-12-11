@@ -72,6 +72,10 @@ Each account can point at a named **scope profile** so consent is exactly what t
 | `vault` | high (Workspace-only) | eDiscovery over the whole domain |
 | `admin` | high (Workspace-only) | Directory management + audit reports |
 
+## Gmail From display name
+
+`gmail_send` and `gmail_create_draft` (including replies) put a display name on `From`. The preferred name is that address's Gmail send-as `displayName`. Reading it uses `gmail.modify`, which is already in the base scopes — `gmail.settings.basic` is not required. When send-as has no name or the lookup fails, the alias map in `src/from-display.ts` (`FROM_DISPLAY_FALLBACKS`) supplies one: `stromback`, `usa-house`, `personal`, `opcenter`, and `buildcoin` are `John Cronin`; `olga` and `olga-usa-house` are `Olga Voss`. Other aliases stay a bare address. A `from` argument that already looks like `Name <addr>` is kept. The map is code, not an env var, so a Cloud Run deploy of this revision picks it up without a new secret or scope.
+
 ## Environment variables
 
 | Env var | Required | Description |
