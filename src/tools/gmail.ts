@@ -9,6 +9,7 @@ import { getClient, type CuratedToolDeps } from '../client.js';
 import { refusedAccountResult } from '../session-grant.js';
 import { handleGoogleApiError, invalidParams, mapGoogleError } from './_errors.js';
 import { buildReplyHeaders, composeRaw, mimeOmitsAttachmentBytes, renderMarkdown, htmlToMarkdown, HeaderInjectionError, localPathUnavailableMessage, type ComposeAttachment } from './gmail-mime.js';
+import { resolveComposeFrom } from '../from-display.js';
 import {
   deskSavePathRequiredMessage,
   hostedBytesPayload,
@@ -914,6 +915,7 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
       description: 'Send an email from a Gmail account',
       inputSchema: {
         account: accountEnum.describe('Google account alias'),
+        from: z.string().optional().describe('From header. A value that already includes a display name (Name <addr>) is kept. A bare address gets the Gmail send-as display name for that address, or the configured fallback name for this alias.'),
         to: z.string().optional().describe('Recipient(s), comma-separated. Optional when replyToMessageId is set (derived from the source); a supplied value wins.'),
         subject: z.string().optional().describe('Email subject. Optional when replyToMessageId is set (derived as "Re: ..."); a supplied value wins.'),
         body: z.string().describe('Email body as Markdown (headings, links, lists, tables, blockquotes). Rendered to HTML for the rich part; the Markdown source is the plain-text part.'),
@@ -931,7 +933,7 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
         ...(localFiles ? { attachments: coerceJson(attachmentSchema) } : {}),
       },
     },
-    async ({ account, to, subject, body, htmlBody, allowRawHtml, cc, replyToMessageId, replyAll, replyToThreadId, attachments }) => {
+    async ({ account, from, to, subject, body, htmlBody, allowRawHtml, cc, replyToMessageId, replyAll, replyToThreadId, attachments }) => {
       if (!localFiles && (attachments as unknown[] | undefined)?.length) return hostFilesRefused(account, 'attachments');
       try {
         const auth = await getClientFn(account as Account);
@@ -974,7 +976,12 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
           Buffer.byteLength(body ?? '') + Buffer.byteLength(html),
         );
         const encoded = await composeRaw({
-          from: config.email,
+          from: await resolveComposeFrom({
+            gmail,
+            account: account as string,
+            primaryEmail: config.email,
+            explicitFrom: from,
+          }),
           to: finalTo,
           subject: finalSubject,
           text: body,
@@ -1079,6 +1086,7 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
       description: 'Create a Gmail draft without sending',
       inputSchema: {
         account: accountEnum.describe('Google account alias'),
+        from: z.string().optional().describe('From header. A value that already includes a display name (Name <addr>) is kept. A bare address gets the Gmail send-as display name for that address, or the configured fallback name for this alias.'),
         to: z.string().optional().describe('Recipient(s), comma-separated. Optional when replyToMessageId is set (derived from the source); a supplied value wins.'),
         subject: z.string().optional().describe('Email subject. Optional when replyToMessageId is set (derived as "Re: ..."); a supplied value wins.'),
         body: z.string().describe('Email body as Markdown (headings, links, lists, tables, blockquotes). Rendered to HTML for the rich part; the Markdown source is the plain-text part.'),
@@ -1096,7 +1104,7 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
         ...(localFiles ? { attachments: coerceJson(attachmentSchema) } : {}),
       },
     },
-    async ({ account, to, subject, body, htmlBody, allowRawHtml, cc, replyToMessageId, replyAll, replyToThreadId, attachments }) => {
+    async ({ account, from, to, subject, body, htmlBody, allowRawHtml, cc, replyToMessageId, replyAll, replyToThreadId, attachments }) => {
       if (!localFiles && (attachments as unknown[] | undefined)?.length) return hostFilesRefused(account, 'attachments');
       try {
         const auth = await getClientFn(account as Account);
@@ -1137,7 +1145,12 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
           Buffer.byteLength(body ?? '') + Buffer.byteLength(html),
         );
         const encoded = await composeRaw({
-          from: config.email,
+          from: await resolveComposeFrom({
+            gmail,
+            account: account as string,
+            primaryEmail: config.email,
+            explicitFrom: from,
+          }),
           to: finalTo,
           subject: finalSubject,
           text: body,

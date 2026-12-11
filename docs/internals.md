@@ -49,6 +49,10 @@ The eviction runs under the store lock: one pass over the entries, then one scan
 
 The file keeps its shape (`spent` maps a token to its family, in rotation order) and its encryption, so nothing migrates: a file from an earlier release loads as is, and an earlier release reads a file written here correctly (bounding it the old way when it writes).
 
+## Gmail From display name
+
+`resolveComposeFrom` (`src/from-display.ts`) runs on every MIME this server builds (`gmail_send` and `gmail_create_draft`, including replies). It lists `users.settings.sendAs` and keeps non-empty `displayName`s in memory for 15 minutes per alias. A thrown lookup is not cached and does not fail the send: the alias fallback in `FROM_DISPLAY_FALLBACKS` is used instead, then a bare address. `gmail.modify` (base scope) already authorizes that list, so no scope was added. An explicit `From` that already has a display name skips the lookup; MailComposer RFC 2047-encodes a non-ASCII name. There is no separate forward or draft-update composer — a forward is a send, and `gmail_send_draft` transmits the draft's existing raw message.
+
 ## Admin SDK
 
 ### Why admin tools are per-account opt-in (`ADMIN_SCOPES`, `src/auth.ts`)
