@@ -6,7 +6,7 @@ import { ACCOUNTS } from '../accounts.js';
 import type { Account } from '../accounts.js';
 import { getClient } from '../client.js';
 import { handleGoogleApiError } from './_errors.js';
-import { buildMultipartAlternative, buildReplyHeaders, encodeAddressHeader, encodeHeaderValue, htmlToText, normalizeBodyLineEndings } from './gmail-mime.js';
+import { buildGmailRawMessage, buildReplyHeaders, HeaderInjectionError, htmlToText } from './gmail-mime.js';
 import { sliceClean } from '../trim.js';
 import type { GmailMessageHeader, GmailMessageFull, GmailAttachment } from '../types.js';
 import * as path from 'path';
@@ -81,6 +81,7 @@ async function resolveReplyHeaders(
   replyToMessageId: string,
 ): Promise<{ inReplyTo: string; references: string }> {
   try {
+    // Message-ID and References only. Reply / reply-all must not copy To, Cc, or Bcc.
     const meta = await gmail.users.messages.get({
       userId: 'me',
       id: replyToMessageId,
@@ -119,6 +120,7 @@ export function parseMessage(
     from: getHeader(headers, 'From'),
     to: getHeader(headers, 'To'),
     cc: getHeader(headers, 'Cc'),
+    bcc: getHeader(headers, 'Bcc'),
     date: getHeader(headers, 'Date'),
     body: capped ? sliceClean(body, bodyCap) : body,
     ...(bodyOrigin ? { bodyOrigin } : {}),
@@ -291,44 +293,36 @@ export function registerGmailTools(server: ToolRegistry): void {
         htmlBody: z.string().optional()
           .describe('Optional HTML body. When set, sends multipart/alternative so HTML-capable clients render the rich version. Use bare tags only: <p>, <a>, <br>, <strong>, <em>, <ul><li>.'),
         cc: z.string().optional().describe('CC recipients, comma-separated'),
+        bcc: z.string().optional().describe('BCC recipients, comma-separated'),
         replyToMessageId: z.string().optional()
           .describe('Message ID to reply to (sets In-Reply-To and References headers)'),
         replyToThreadId: z.string().optional()
           .describe('Thread ID to send the message in'),
       },
     },
-    async ({ account, to, subject, body, htmlBody, cc, replyToMessageId, replyToThreadId }) => {
+    async ({ account, to, subject, body, htmlBody, cc, bcc, replyToMessageId, replyToThreadId }) => {
       try {
         const auth = await getClient(account as Account);
         const gmail = gmailClient({ version: 'v1', auth });
         const config = (await import('../accounts.js')).ACCOUNT_CONFIG[account as Account];
 
-        const headers = [
-          `From: ${encodeAddressHeader(config.email)}`,
-          `To: ${encodeAddressHeader(to)}`,
-          `Subject: ${encodeHeaderValue(subject)}`,
-          'MIME-Version: 1.0',
-        ];
-
-        let bodyText: string;
-        if (htmlBody) {
-          const { contentType, body: mp } = buildMultipartAlternative(body, htmlBody);
-          headers.push(`Content-Type: ${contentType}`);
-          bodyText = mp;
-        } else {
-          headers.push('Content-Type: text/plain; charset="UTF-8"');
-          headers.push('Content-Transfer-Encoding: 8bit');
-          bodyText = normalizeBodyLineEndings(body);
-        }
-
-        if (cc) headers.push(`Cc: ${encodeAddressHeader(cc)}`);
+        let inReplyTo: string | undefined;
+        let references: string | undefined;
         if (replyToMessageId) {
-          const { inReplyTo, references } = await resolveReplyHeaders(gmail, replyToMessageId);
-          headers.push(`In-Reply-To: ${inReplyTo}`);
-          headers.push(`References: ${references}`);
+          ({ inReplyTo, references } = await resolveReplyHeaders(gmail, replyToMessageId));
         }
 
-        const rawMessage = [...headers, '', bodyText].join('\r\n');
+        const rawMessage = buildGmailRawMessage({
+          from: config.email,
+          to,
+          subject,
+          body,
+          htmlBody,
+          cc,
+          bcc,
+          inReplyTo,
+          references,
+        });
         const encoded = Buffer.from(rawMessage, 'utf-8').toString('base64url');
 
         const sendParams: any = {
@@ -404,44 +398,36 @@ export function registerGmailTools(server: ToolRegistry): void {
         htmlBody: z.string().optional()
           .describe('Optional HTML body. When set, drafts as multipart/alternative so HTML-capable clients render the rich version. Use bare tags only: <p>, <a>, <br>, <strong>, <em>, <ul><li>.'),
         cc: z.string().optional().describe('CC recipients, comma-separated'),
+        bcc: z.string().optional().describe('BCC recipients, comma-separated'),
         replyToMessageId: z.string().optional()
           .describe('Message ID to reply to (sets In-Reply-To and References headers)'),
         replyToThreadId: z.string().optional()
           .describe('Thread ID to associate the draft with'),
       },
     },
-    async ({ account, to, subject, body, htmlBody, cc, replyToMessageId, replyToThreadId }) => {
+    async ({ account, to, subject, body, htmlBody, cc, bcc, replyToMessageId, replyToThreadId }) => {
       try {
         const auth = await getClient(account as Account);
         const gmail = gmailClient({ version: 'v1', auth });
         const config = (await import('../accounts.js')).ACCOUNT_CONFIG[account as Account];
 
-        const headers = [
-          `From: ${encodeAddressHeader(config.email)}`,
-          `To: ${encodeAddressHeader(to)}`,
-          `Subject: ${encodeHeaderValue(subject)}`,
-          'MIME-Version: 1.0',
-        ];
-
-        let bodyText: string;
-        if (htmlBody) {
-          const { contentType, body: mp } = buildMultipartAlternative(body, htmlBody);
-          headers.push(`Content-Type: ${contentType}`);
-          bodyText = mp;
-        } else {
-          headers.push('Content-Type: text/plain; charset="UTF-8"');
-          headers.push('Content-Transfer-Encoding: 8bit');
-          bodyText = normalizeBodyLineEndings(body);
-        }
-
-        if (cc) headers.push(`Cc: ${encodeAddressHeader(cc)}`);
+        let inReplyTo: string | undefined;
+        let references: string | undefined;
         if (replyToMessageId) {
-          const { inReplyTo, references } = await resolveReplyHeaders(gmail, replyToMessageId);
-          headers.push(`In-Reply-To: ${inReplyTo}`);
-          headers.push(`References: ${references}`);
+          ({ inReplyTo, references } = await resolveReplyHeaders(gmail, replyToMessageId));
         }
 
-        const rawMessage = [...headers, '', bodyText].join('\r\n');
+        const rawMessage = buildGmailRawMessage({
+          from: config.email,
+          to,
+          subject,
+          body,
+          htmlBody,
+          cc,
+          bcc,
+          inReplyTo,
+          references,
+        });
         const encoded = Buffer.from(rawMessage, 'utf-8').toString('base64url');
 
         const draftParams: any = {
@@ -657,7 +643,7 @@ export function registerGmailTools(server: ToolRegistry): void {
           format: 'full',
         });
         return {
-          content: [{ type: 'text' as const, text: JSON.stringify(res.data, null, 2) }],
+          content: [{ type: 'text' as const, text: JSON.stringify(draftWithBcc(res.data), null, 2) }],
         };
       } catch (error: any) {
         return handleGmailError(error, account as Account);
@@ -888,5 +874,29 @@ export function registerGmailTools(server: ToolRegistry): void {
 }
 
 function handleGmailError(error: any, account: Account) {
+  if (error instanceof HeaderInjectionError) {
+    return {
+      content: [{
+        type: 'text' as const,
+        text: JSON.stringify({
+          error: 'invalid_argument',
+          message: error.message,
+          retriable: false,
+          account,
+        }),
+      }],
+      isError: true as const,
+    };
+  }
   return handleGoogleApiError(error, account);
+}
+
+/** Draft resource plus an explicit `bcc` taken from the message headers (empty when absent). */
+export function draftWithBcc<T extends { message?: { payload?: { headers?: { name?: string | null; value?: string | null }[] | null } | null } | null }>(
+  draft: T,
+): T & { bcc: string } {
+  return {
+    ...draft,
+    bcc: getHeader(draft.message?.payload?.headers ?? undefined, 'Bcc'),
+  };
 }
