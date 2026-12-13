@@ -33,6 +33,7 @@ export interface GmailMessageFull {
   from: string;
   to: string;
   cc: string;
+  bcc: string;
   date: string;
   body: string;
   bodyOrigin?: 'text/plain' | 'text/html';

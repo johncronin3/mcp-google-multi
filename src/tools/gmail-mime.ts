@@ -46,6 +46,31 @@ export function encodeAddressHeader(value: string): string {
   }).filter(Boolean).join(', ');
 }
 
+/** CR or LF in a header value splits the raw RFC 5322 message and injects another header. */
+export class HeaderInjectionError extends Error {
+  readonly field: string;
+
+  constructor(field: string) {
+    super(`Invalid ${field}: CR or LF is not allowed in header values`);
+    this.name = 'HeaderInjectionError';
+    this.field = field;
+  }
+}
+
+const HEADER_BREAK = /[\r\n]/;
+
+export function assertNoHeaderInjection(field: string, value: string): void {
+  if (HEADER_BREAK.test(value)) throw new HeaderInjectionError(field);
+}
+
+/** Shared To/Cc/Bcc path: reject CR/LF, then trim. `undefined` means omit the header. */
+export function formatAddressList(field: string, value: string | undefined): string | undefined {
+  if (value == null) return undefined;
+  assertNoHeaderInjection(field, value);
+  const formatted = encodeAddressHeader(value);
+  return formatted === '' ? undefined : formatted;
+}
+
 /** RFC 5322 §2.3 forbids bare CR or LF in bodies; normalize everything to CRLF. */
 export function normalizeBodyLineEndings(body: string): string {
   return body.replace(/\r\n|\r|\n/g, '\r\n');
@@ -180,4 +205,53 @@ export function buildMultipartAlternative(
     contentType: `multipart/alternative; boundary="${boundary}"`,
     body: parts.join('\r\n'),
   };
+}
+
+export interface GmailRawMessageInput {
+  from: string;
+  to: string;
+  subject: string;
+  body: string;
+  htmlBody?: string;
+  cc?: string;
+  bcc?: string;
+  inReplyTo?: string;
+  references?: string;
+}
+
+/** RFC 5322 body for gmail_send and gmail_create_draft. Bcc is emitted only from `bcc` — never from reply headers. */
+export function buildGmailRawMessage(input: GmailRawMessageInput): string {
+  assertNoHeaderInjection('from', input.from);
+  assertNoHeaderInjection('subject', input.subject);
+  if (input.inReplyTo) assertNoHeaderInjection('inReplyTo', input.inReplyTo);
+  if (input.references) assertNoHeaderInjection('references', input.references);
+
+  const to = formatAddressList('to', input.to) ?? '';
+  const cc = formatAddressList('cc', input.cc);
+  const bcc = formatAddressList('bcc', input.bcc);
+
+  const headers = [
+    `From: ${encodeAddressHeader(input.from)}`,
+    `To: ${to}`,
+    `Subject: ${encodeHeaderValue(input.subject)}`,
+    'MIME-Version: 1.0',
+  ];
+
+  let bodyText: string;
+  if (input.htmlBody) {
+    const { contentType, body } = buildMultipartAlternative(input.body, input.htmlBody);
+    headers.push(`Content-Type: ${contentType}`);
+    bodyText = body;
+  } else {
+    headers.push('Content-Type: text/plain; charset="UTF-8"');
+    headers.push('Content-Transfer-Encoding: 8bit');
+    bodyText = normalizeBodyLineEndings(input.body);
+  }
+
+  if (cc) headers.push(`Cc: ${cc}`);
+  if (bcc) headers.push(`Bcc: ${bcc}`);
+  if (input.inReplyTo) headers.push(`In-Reply-To: ${input.inReplyTo}`);
+  if (input.references) headers.push(`References: ${input.references}`);
+
+  return [...headers, '', bodyText].join('\r\n');
 }
