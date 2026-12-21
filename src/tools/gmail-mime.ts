@@ -153,6 +153,8 @@ export interface ComposeInput {
   text: string;
   html?: string;
   cc?: string;
+  /** Optional Bcc recipients, comma-separated. Emitted only when it has at least one address. */
+  bcc?: string;
   inReplyTo?: string;
   references?: string;
   attachments?: ComposeAttachment[];
@@ -166,6 +168,24 @@ export class HeaderInjectionError extends Error {
 }
 
 /**
+ * Characters that can end or split a header line: CR, LF, NUL, VT, FF, NEL
+ * (U+0085), line separator (U+2028), paragraph separator (U+2029).
+ */
+// eslint-disable-next-line no-control-regex
+export const HEADER_BREAK = /[\r\n\x00\x0b\x0c\u0085\u2028\u2029]/;
+
+/**
+ * Optional address list (Bcc): undefined when absent, blank, or only commas /
+ * whitespace, so no empty header is written. Rejects header-break characters.
+ */
+export function optionalAddressList(field: string, value: string | undefined): string | undefined {
+  if (value == null) return undefined;
+  if (HEADER_BREAK.test(value)) throw new HeaderInjectionError(field);
+  const parts = value.split(',').map((part) => part.trim()).filter((part) => part !== '');
+  return parts.length === 0 ? undefined : parts.join(', ');
+}
+
+/**
  * The single MIME-assembly seam for gmail_send and gmail_create_draft (A4).
  * MailComposer owns header/RFC-2047/address encoding and boundary generation,
  * which closes the CRLF header-injection hole in the old hand-rolled encoders.
@@ -176,10 +196,11 @@ export class HeaderInjectionError extends Error {
  * normalize text/html to CRLF, build with newline:"\r\n" and base64 CTE.
  */
 export async function composeRaw(input: ComposeInput): Promise<string> {
-  for (const field of ['from', 'to', 'cc', 'subject'] as const) {
+  for (const field of ['from', 'to', 'cc', 'bcc', 'subject', 'inReplyTo', 'references'] as const) {
     const v = input[field];
-    if (typeof v === 'string' && /[\r\n]/.test(v)) throw new HeaderInjectionError(field);
+    if (typeof v === 'string' && HEADER_BREAK.test(v)) throw new HeaderInjectionError(field);
   }
+  const bcc = optionalAddressList('bcc', input.bcc);
 
   const options: Mail.Options & { newline?: string; textEncoding?: 'base64' | 'quoted-printable' } = {
     from: input.from,
@@ -204,7 +225,35 @@ export async function composeRaw(input: ComposeInput): Promise<string> {
   const built: Buffer = await new Promise((resolve, reject) => {
     mail.compile().build((err, message) => (err ? reject(err) : resolve(message)));
   });
-  return built.toString('base64url');
+  if (bcc === undefined) return built.toString('base64url');
+  // Nodemailer's MailComposer never forwards keepBcc to MimeNode, which drops the
+  // Bcc header by default. Gmail's raw upload needs the header present to deliver
+  // to Bcc recipients (Gmail strips it before delivery), so write it ourselves
+  // right after the Cc line (or the To line), RFC 2047-encoding display names.
+  return insertBccHeader(built.toString('utf-8'), bcc).toString('base64url');
+}
+
+/** Insert a Bcc header into a built RFC 5322 message (see composeRaw). */
+export function insertBccHeader(message: string, bcc: string): Buffer {
+  const sep = message.indexOf('\r\n\r\n');
+  const head = sep === -1 ? message : message.slice(0, sep);
+  const rest = sep === -1 ? '' : message.slice(sep);
+  const lines = head.split('\r\n');
+  const starts = (name: string) => (line: string) => line.toLowerCase().startsWith(name);
+  let at = -1;
+  for (const name of ['cc:', 'to:']) {
+    const idx = lines.findIndex(starts(name));
+    if (idx !== -1) {
+      at = idx;
+      // skip folded continuation lines
+      while (at + 1 < lines.length && /^[ \t]/.test(lines[at + 1])) at += 1;
+      break;
+    }
+  }
+  const bccLine = 'Bcc: ' + encodeAddressHeader(bcc);
+  if (at === -1) lines.unshift(bccLine);
+  else lines.splice(at + 1, 0, bccLine);
+  return Buffer.from(lines.join('\r\n') + rest, 'utf-8');
 }
 
 /**

@@ -9,6 +9,7 @@ import { getClient, type CuratedToolDeps } from '../client.js';
 import { refusedAccountResult } from '../session-grant.js';
 import { handleGoogleApiError, invalidParams, mapGoogleError } from './_errors.js';
 import { buildReplyHeaders, composeRaw, mimeOmitsAttachmentBytes, renderMarkdown, htmlToMarkdown, HeaderInjectionError, localPathUnavailableMessage, type ComposeAttachment } from './gmail-mime.js';
+import { resolveComposeFrom } from '../from-display.js';
 import {
   deskSavePathRequiredMessage,
   hostedBytesPayload,
@@ -583,6 +584,7 @@ export function parseMessage(
     from: getHeader(headers, 'From'),
     to: getHeader(headers, 'To'),
     cc: getHeader(headers, 'Cc'),
+    bcc: getHeader(headers, 'Bcc'),
     date: getHeader(headers, 'Date'),
     body: capped ? sliceClean(body, bodyCap) : body,
     bodyFormat,
@@ -914,6 +916,7 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
       description: 'Send an email from a Gmail account',
       inputSchema: {
         account: accountEnum.describe('Google account alias'),
+        from: z.string().optional().describe('From header. A value that already includes a display name (Name <addr>) is kept. A bare address gets the Gmail send-as display name for that address, or the configured fallback name for this alias.'),
         to: z.string().optional().describe('Recipient(s), comma-separated. Optional when replyToMessageId is set (derived from the source); a supplied value wins.'),
         subject: z.string().optional().describe('Email subject. Optional when replyToMessageId is set (derived as "Re: ..."); a supplied value wins.'),
         body: z.string().describe('Email body as Markdown (headings, links, lists, tables, blockquotes). Rendered to HTML for the rich part; the Markdown source is the plain-text part.'),
@@ -922,6 +925,7 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
         allowRawHtml: z.boolean().optional()
           .describe('When true, raw HTML in `body` passes through into the HTML part instead of being escaped. Default false (HTML is shown literally).'),
         cc: z.string().optional().describe('CC recipients, comma-separated. With replyToMessageId + replyAll, derived from the source minus your own addresses; a supplied value wins.'),
+        bcc: z.string().optional().describe('BCC recipients, comma-separated. Omitted or blank means no Bcc header. Never derived from a replied-to message.'),
         replyToMessageId: z.string().optional()
           .describe('Message ID to reply to. Sets In-Reply-To/References and, unless overridden, derives to/subject (and cc when replyAll) from the source, so you need not read it first.'),
         replyAll: coerceBoolean.optional()
@@ -931,7 +935,7 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
         ...(localFiles ? { attachments: coerceJson(attachmentSchema) } : {}),
       },
     },
-    async ({ account, to, subject, body, htmlBody, allowRawHtml, cc, replyToMessageId, replyAll, replyToThreadId, attachments }) => {
+    async ({ account, from, to, subject, body, htmlBody, allowRawHtml, cc, bcc, replyToMessageId, replyAll, replyToThreadId, attachments }) => {
       if (!localFiles && (attachments as unknown[] | undefined)?.length) return hostFilesRefused(account, 'attachments');
       try {
         const auth = await getClientFn(account as Account);
@@ -961,7 +965,7 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
         // After derivation so reply-autofilled recipients are gated too.
         const outbound = checkOutbound(
           'gmail recipient',
-          [...parseAddresses(finalTo), ...parseAddresses(finalCc ?? '')].map((a) => a.address),
+          [...parseAddresses(finalTo), ...parseAddresses(finalCc ?? ''), ...parseAddresses(bcc ?? '')].map((a) => a.address),
           account as Account,
         );
         if (outbound) return outbound;
@@ -974,12 +978,18 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
           Buffer.byteLength(body ?? '') + Buffer.byteLength(html),
         );
         const encoded = await composeRaw({
-          from: config.email,
+          from: await resolveComposeFrom({
+            gmail,
+            account: account as string,
+            primaryEmail: config.email,
+            explicitFrom: from,
+          }),
           to: finalTo,
           subject: finalSubject,
           text: body,
           html,
           cc: finalCc,
+          bcc,
           inReplyTo: reply?.inReplyTo,
           references: reply?.references,
           attachments: files,
@@ -1079,6 +1089,7 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
       description: 'Create a Gmail draft without sending',
       inputSchema: {
         account: accountEnum.describe('Google account alias'),
+        from: z.string().optional().describe('From header. A value that already includes a display name (Name <addr>) is kept. A bare address gets the Gmail send-as display name for that address, or the configured fallback name for this alias.'),
         to: z.string().optional().describe('Recipient(s), comma-separated. Optional when replyToMessageId is set (derived from the source); a supplied value wins.'),
         subject: z.string().optional().describe('Email subject. Optional when replyToMessageId is set (derived as "Re: ..."); a supplied value wins.'),
         body: z.string().describe('Email body as Markdown (headings, links, lists, tables, blockquotes). Rendered to HTML for the rich part; the Markdown source is the plain-text part.'),
@@ -1087,6 +1098,7 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
         allowRawHtml: z.boolean().optional()
           .describe('When true, raw HTML in `body` passes through into the HTML part instead of being escaped. Default false (HTML is shown literally).'),
         cc: z.string().optional().describe('CC recipients, comma-separated. With replyToMessageId + replyAll, derived from the source minus your own addresses; a supplied value wins.'),
+        bcc: z.string().optional().describe('BCC recipients, comma-separated. Omitted or blank means no Bcc header. Never derived from a replied-to message.'),
         replyToMessageId: z.string().optional()
           .describe('Message ID to reply to. Sets In-Reply-To/References and, unless overridden, derives to/subject (and cc when replyAll) from the source, so you need not read it first.'),
         replyAll: coerceBoolean.optional()
@@ -1096,7 +1108,7 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
         ...(localFiles ? { attachments: coerceJson(attachmentSchema) } : {}),
       },
     },
-    async ({ account, to, subject, body, htmlBody, allowRawHtml, cc, replyToMessageId, replyAll, replyToThreadId, attachments }) => {
+    async ({ account, from, to, subject, body, htmlBody, allowRawHtml, cc, bcc, replyToMessageId, replyAll, replyToThreadId, attachments }) => {
       if (!localFiles && (attachments as unknown[] | undefined)?.length) return hostFilesRefused(account, 'attachments');
       try {
         const auth = await getClientFn(account as Account);
@@ -1124,7 +1136,7 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
         // After derivation so reply-autofilled recipients are gated too.
         const outbound = checkOutbound(
           'gmail recipient',
-          [...parseAddresses(finalTo), ...parseAddresses(finalCc ?? '')].map((a) => a.address),
+          [...parseAddresses(finalTo), ...parseAddresses(finalCc ?? ''), ...parseAddresses(bcc ?? '')].map((a) => a.address),
           account as Account,
         );
         if (outbound) return outbound;
@@ -1137,12 +1149,18 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
           Buffer.byteLength(body ?? '') + Buffer.byteLength(html),
         );
         const encoded = await composeRaw({
-          from: config.email,
+          from: await resolveComposeFrom({
+            gmail,
+            account: account as string,
+            primaryEmail: config.email,
+            explicitFrom: from,
+          }),
           to: finalTo,
           subject: finalSubject,
           text: body,
           html,
           cc: finalCc,
+          bcc,
           inReplyTo: reply?.inReplyTo,
           references: reply?.references,
           attachments: files,
@@ -1369,7 +1387,7 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
           format: 'full',
         });
         return {
-          content: [{ type: 'text' as const, text: JSON.stringify(res.data, null, 2) }],
+          content: [{ type: 'text' as const, text: JSON.stringify(draftWithBcc(res.data), null, 2) }],
         };
       } catch (error: any) {
         const mapped = composeErrorResult(error, account as Account);
@@ -1610,4 +1628,21 @@ export function registerGmailTools(server: ToolRegistry, deps: CuratedToolDeps =
 
 function handleGmailError(error: any, account: Account) {
   return handleGoogleApiError(error, account);
+}
+
+type DraftHeader = { name?: string | null; value?: string | null };
+
+/**
+ * gmail_get_draft: add a top-level `bcc` taken from the draft message headers so a
+ * saved draft can be checked before gmail_send_draft. The key is added only when the
+ * draft actually carries a Bcc header; otherwise the draft resource is returned as-is
+ * (never `bcc: undefined`).
+ */
+export function draftWithBcc<T extends { message?: { payload?: { headers?: DraftHeader[] | null } | null } | null }>(
+  draft: T,
+): T & { bcc?: string } {
+  const headers = draft.message?.payload?.headers ?? undefined;
+  const hasBcc = headers?.some((h) => h.name?.toLowerCase() === 'bcc') ?? false;
+  if (!hasBcc) return draft;
+  return { ...draft, bcc: getHeader(headers, 'Bcc') };
 }
